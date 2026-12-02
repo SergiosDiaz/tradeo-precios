@@ -93,6 +93,8 @@ CODIGOS = {}
 # Una expansión se considera reciente (se le buscan cartas que falten y se mira qué idiomas tienen imagen) durante:
 DIAS_RECIENTE = 365
 DIAS_IDIOMAS = 90
+# Nombre con un tipo en inglés suelto en otro idioma: TCGdex compone así algunas energías («Energía Water Burbujeante»).
+MEZCLA = re.compile(r"\b(Grass|Fire|Water|Lightning|Psychic|Fighting|Darkness|Metal|Fairy|Dragon|Colorless)\b")
 # Expansiones que no se publican porque solo tienen energías (las de hoy y las de la última publicación).
 EXCLUIDAS = set()
 # Todo lo que pasa en la ejecución, para el informe del día (data/informe.json, que manda por correo informe.py).
@@ -349,7 +351,7 @@ def expansion(set_id, serie):
                 cambiados = []
                 for c, (_, _, idioma) in zip(cards, fichas):
                     n = es_lim.get(c["num"].lstrip("0") or "0")
-                    if idioma == "en" and n and n != c["name"]:
+                    if n and n != c["name"] and (idioma == "en" or MEZCLA.search(c["name"])):
                         nombres_en.setdefault(c["id"], c["name"])
                         cambiados.append(f'{c["num"]} {c["name"]} → {n}')
                         c["name"] = n
@@ -439,6 +441,12 @@ def expansion(set_id, serie):
     for idioma, lista_idioma in otros.items():
         for b in lista_idioma:
             n = b.get("name")
+            # TCGdex deja el tipo en inglés en algunas energías («Énergie Water Pétillante»): el de Limitless.
+            if n and code and idioma != "en" and MEZCLA.search(n):
+                try:
+                    n = fuentes.cartas(code, idioma).get(b["id"].rsplit("-", 1)[-1].lstrip("0") or "0", {}).get("name") or n
+                except Exception:
+                    pass
             if n and b["id"] in base and n != base[b["id"]]:
                 nombres.setdefault(b["id"], {})[idioma] = n
     cards.sort(key=orden)
