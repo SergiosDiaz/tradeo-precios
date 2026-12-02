@@ -676,12 +676,13 @@ def main():
                 expansiones.append((sid, ficha["serie"]))
             NOMBRES_JA.setdefault(sid[len(JAPON):], f["name"])
             if f["cards"] and f["cards"][0].get("cm") in CARDMARKET.producto if CARDMARKET else False:
-                total_cm = len(CARDMARKET.expansion.get(CARDMARKET.producto[f["cards"][0]["cm"]]["idExpansion"], ()))
-                if total_cm > f["official"]:
+                total_cm = sum(1 for i in CARDMARKET.expansion.get(CARDMARKET.producto[f["cards"][0]["cm"]]["idExpansion"], ())
+                               if "Energy" not in CARDMARKET.producto[i]["name"])   # las energías no se publican
+                if total_cm > len(f["cards"]):
                     INFORME["esperan"].append({"id": sid, "name": f["name"], "fecha": f.get("fecha"),
-                                               "cartas": total_cm - f["official"], "con_imagen": 0,
-                                               "motivo": f"Cardmarket ya tiene {total_cm} cartas y Limitless {f['official']}: "
-                                                         f"las {total_cm - f['official']} que faltan (secretas) esperan lista e imagen",
+                                               "cartas": total_cm - len(f["cards"]), "con_imagen": 0,
+                                               "motivo": f"Cardmarket ya tiene {total_cm} cartas y aquí hay {len(f['cards'])}: "
+                                                         f"las {total_cm - len(f['cards'])} que faltan esperan lista e imagen",
                                                "fuente": "Cardmarket"})
             if f["faltan"]:
                 INFORME["esperan"].append({"id": sid, "name": f["name"], "fecha": f.get("fecha"), "cartas": len(f["faltan"]),

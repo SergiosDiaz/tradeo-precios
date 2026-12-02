@@ -283,15 +283,21 @@ def nueva_por_orden(set_id, cards, cat, usados, fecha, nombre_en):
             continue
         if min(cat.producto[i].get("dateAdded", "")[:10] for i in productos) < desde:
             continue
-        productos = sorted(productos)[: len(cards)]
-        con = [(c, i) for c, i in zip(orden, productos) if nombre_en(c)]
+        productos = sorted(productos)
+        # Por el número de la carta (la 108 es el producto 108.º), no por la posición: así no se descuadra cuando
+        # faltan cartas en medio (las energías 105-107 de Aura Seeker no se publican).
+        if all(int(c["num"]) <= len(productos) for c in orden):
+            pares = [(c, productos[int(c["num"]) - 1]) for c in orden]
+        else:
+            pares = list(zip(orden, productos))
+        con = [(c, i) for c, i in pares if nombre_en(c)]
         iguales = sum(1 for c, i in con if _nombre(nombre_en(c)) == _nombre(cat.producto[i]["name"]))
         if con and iguales >= len(con) * 0.6:
-            candidatas.append(productos)
+            candidatas.append(pares)
     if len(candidatas) != 1:
         return {}
     cambios = {}
-    for c, nuevo in zip(orden, candidatas[0]):
+    for c, nuevo in candidatas[0]:
         precios = cat.precios(nuevo)
         c["cm"] = nuevo
         c["price"], c["p1"], c["p7"], c["p30"] = precios

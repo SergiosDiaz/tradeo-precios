@@ -173,10 +173,58 @@ def japonesas_nuevas(conocidas, publicadas_ayer, hoy, rareza, tipo_es, alias_de,
             if alias:
                 c["alias"] = alias
             cards.append(c)
+        # Las secretas que Limitless aún no tiene (numeradas después de las normales), de Scrydex.
+        try:
+            ultima = max(int(n) for n in nums if n.isdigit())
+            for n, d in sorted(scrydex_ja(e["code"], ultima + 1).items(), key=lambda x: int(x[0])):
+                num = n.zfill(3)
+                c = {"id": f"{sid}-{num}", "num": num, "name": d["name"], "rarity": rareza(d["rareza"]),
+                     "type": tipo_es(d["tipo"]), "set": sid, "img": d["img"], "imgHi": d["imgHi"], "alts": None,
+                     "price": None, "p1": None, "p7": None, "p30": None, "cm": None, "artist": d["artist"]}
+                alias = alias_de(d["name"]) or d["en"]
+                if alias:
+                    c["alias"] = alias
+                cards.append(c)
+        except Exception as ex_:
+            print(f"Scrydex {e['code']}: {ex_}")
         fichas.append({"id": sid, "name": e["name"], "serie": serie_de(e["code"]), "logo": None,
                        "official": len(nums), "lang": "ja", "cards": cards, "fuente": "limitless",
                        "fecha": e["fecha"], "faltan": [n for n in nums if not hay[n]]})
     return fichas, esperan
+
+
+# ---------- Scrydex: las secretas japonesas que Limitless aún no tiene ----------
+
+def scrydex_ja(code, desde):
+    """Cartas de una expansión japonesa en Scrydex con número >= `desde` (las secretas, que Limitless suele tardar en
+    tener): {número sin ceros: {name, en, tipo (inglés), rareza (inglés), artist, img, imgHi}}. Cada ficha trae los datos
+    de la carta en japonés y en inglés."""
+    sid = f"{code.lower()}_ja"
+    texto = pagina(f"https://scrydex.com/pokemon/expansions/x/{sid}") or ""
+    nums = sorted({int(n) for n in re.findall(re.escape(sid) + r"-(\d+)", texto) if int(n) >= desde})
+    out = {}
+
+    def una(n):
+        t = pagina(f"https://scrydex.com/pokemon/cards/x/{sid}-{n}") or ""
+        m = re.search(r'data-terminal-trigger-json-value="([^"]+)"', t)
+        try:
+            d = json.loads(html.unescape(m.group(1)))["data"] if m else None
+        except (ValueError, KeyError):
+            d = None
+        if not d or not d.get("images"):
+            return n, None
+        en = (d.get("translation") or {}).get("en") or {}
+        img = d["images"][0]
+        sup = en.get("supertype") or ""
+        tipo_en = (en.get("types") or [None])[0] or ("Energy" if sup == "Energy" else "Trainer" if sup == "Trainer" else None)
+        return n, {"name": d.get("name"), "en": en.get("name"), "tipo": tipo_en, "rareza": en.get("rarity") or "",
+                   "artist": d.get("artist"), "img": img.get("large"), "imgHi": img.get("large")}
+
+    with ThreadPoolExecutor(4) as ex:
+        for n, d in ex.map(una, nums):
+            if d and d["tipo"] != "Energy":
+                out[str(n)] = d
+    return out
 
 
 # ---------- cartas que le faltan a una expansión de TCGdex ----------
