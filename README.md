@@ -2,7 +2,7 @@
 
 Precios diarios de Cardmarket (las cartas, de [TCGdex](https://tcgdex.dev)) de **todas** las cartas Pokémon TCG en español y en japonés, para la app **Tradeo** y la web del álbum.
 
-- Cada día de madrugada, [`precios.yml`](.github/workflows/precios.yml) ejecuta [`scripts/recoger_precios.py`](scripts/recoger_precios.py):
+- Cada día (programado a medianoche; GitHub lo arranca unas horas después), [`precios.yml`](.github/workflows/precios.yml) ejecuta [`scripts/recoger_precios.py`](scripts/recoger_precios.py):
   recorre las expansiones en español (unas 150, 17.000 cartas) y después las japonesas (unas 190, 18.000 cartas), con pocas peticiones a la vez para no cargar TCGdex,
   guarda la ficha de cada expansión, añade el precio del día de cada carta a su historial y genera el índice de búsqueda.
 - Primero lo descarga todo y después publica **lo que ha ido bien**. Si una expansión falla (no se puede descargar tras
@@ -23,6 +23,18 @@ Precios diarios de Cardmarket (las cartas, de [TCGdex](https://tcgdex.dev)) de *
   - Y a unas 800 cartas no les pone producto (Disposición del Profesor Oak 201 y 233 de Eclipse Cósmico). Se buscan por
     su nombre en inglés entre los productos de esa expansión en Cardmarket que no tienen carta: solo si hay tantos como
     cartas, son versiones de la misma carta y se dieron de alta a la vez que el resto de la expansión (unas 150 cartas).
+- **Lo nuevo no espera a TCGdex** ([`scripts/fuentes.py`](scripts/fuentes.py)): las japonesas recientes que TCGdex aún no
+  tiene se montan desde Limitless (lista, rareza e imagen; precio de Cardmarket por el orden de sus productos); a las
+  expansiones recientes y a las promos se les añaden las cartas que Limitless tiene y TCGdex no, y las que TCGdex solo
+  tiene en inglés llevan su nombre en español de Limitless. Las imágenes en español, primero de Limitless y, si no, de
+  pokemon.com (baja resolución: se busca una mejor cada día).
+- **Ninguna carta nueva entra sin su imagen de verdad**: las que no la tienen (ni en un idioma) esperan, y una expansión
+  nueva no se publica hasta tenerlas. Ya no se pone la imagen de otra carta a ninguna nueva.
+- **Idiomas pendientes**: en las expansiones de los últimos 90 días, los idiomas que aún no tienen imágenes van en
+  `pendientes` (en `sets/<expansión>.json` y en `index/sets.json`); la app y la web los enseñan como «Próximamente».
+- **Informe del día por correo** ([`scripts/informe.py`](scripts/informe.py), con el secreto `RESEND_API_KEY`): todas las
+  cartas que han entrado, expansiones nuevas y las que esperan, lo que ha salido fuera y aún no tenemos (Limitless,
+  Cardmarket, WikiDex), imágenes en baja resolución, idiomas pendientes, logos provisionales y fallos.
 - Los datos se publican en la rama [`data`](https://github.com/SergiosDiaz/tradeo-precios/tree/data), que se reescribe cada día como un único commit: así el repositorio no crece guardando versiones antiguas.
 - Para lanzarlo a mano: pestaña **Actions → Precios diarios → Run workflow**.
 
@@ -49,6 +61,11 @@ logo del idioma en que se colecciona («Dominio Delta» / «Delta Reign»): el o
 Luna, y bastantes de antes); en español, si no, el de WikiDex; en inglés, el de TCGdex, pokemontcg.io o Scrydex. Lo que
 falta se busca cada día los dos primeros meses de una expansión y después los lunes. `logos` es el español (lo usan las
 versiones de la app de antes de los idiomas). Los nuevos se guardan en webp de 600 px como mucho.
+
+`index/sets.json`: índice pequeño de expansiones (nombre, serie, idioma, cartas y `pendientes`), también las que TCGdex
+aún no tiene: lo usa «Añadir expansión» de la app y la web.
+
+`informe.json`: lo que ha pasado en la última ejecución (lo manda por correo `scripts/informe.py`).
 
 `history/<expansión>.json`: historial de precios de una expansión.
 

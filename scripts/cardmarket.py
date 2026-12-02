@@ -222,3 +222,145 @@ def enlazar(set_id, cards, cat, ingles):
     if cambios:
         print(f"{set_id}: {len(cambios)} cartas sin producto de Cardmarket en TCGdex, enlazadas")
     return cambios
+
+
+def por_orden(set_id, cards, cat):
+    """Lo que enlazar() y corregir() no arreglan, por el orden: en las expansiones recientes Cardmarket da de alta los
+    productos en el orden del número de la carta (Dominio Delta: 141 cartas, 141 productos, del 918830 al 918970).
+    Si la expansión principal de Cardmarket tiene exactamente tantos productos como cartas (todas con número normal) y
+    casi todas las que ya están enlazadas coinciden con ese orden, cada carta se queda el producto de su posición: así
+    entran las que no tenían (Lámpara de Aventuras 090: «Adventuring Lantern» en Cardmarket) y se separan las que
+    compartían (Pico Legendario 096 y 097). Cambia las cartas en el sitio y devuelve {id de carta: precios}."""
+    if not cat or not cards or not all(c["num"].isdigit() for c in cards):
+        return {}
+    expansiones = defaultdict(int)
+    for c in cards:
+        if c.get("cm") in cat.producto:
+            expansiones[cat.producto[c["cm"]]["idExpansion"]] += 1
+    if not expansiones:
+        return {}
+    expansion, n = max(expansiones.items(), key=lambda e: e[1])
+    productos = sorted(cat.expansion.get(expansion, ()))
+    if len(productos) != len(cards) or n < len(cards) * 0.8:
+        return {}
+    orden = sorted(cards, key=_numero)
+    repetidos = defaultdict(int)
+    for c in cards:
+        repetidos[c.get("cm")] += 1
+    enlazadas = [(i, c) for i, c in enumerate(orden) if c.get("cm") in cat.producto and repetidos[c["cm"]] == 1]
+    iguales = sum(1 for i, c in enlazadas if productos[i] == c["cm"])
+    if not enlazadas or iguales < len(enlazadas) * 0.97:
+        return {}
+    # Solo las que no tienen producto o comparten uno con otra carta; las que ya tienen el suyo no se tocan (en Héroes
+    # Ascendentes Cardmarket dio de alta algunas parejas al revés: 276/277, 291/292).
+    propios = {c["cm"] for i, c in enlazadas}
+    cambios = {}
+    for c, nuevo in zip(orden, productos):
+        if c.get("cm") == nuevo or (c.get("cm") in cat.producto and repetidos[c["cm"]] == 1) or nuevo in propios:
+            continue
+        precios = cat.precios(nuevo)
+        c["cm"] = nuevo
+        c["price"], c["p1"], c["p7"], c["p30"] = precios
+        cambios[c["id"]] = precios
+    if cambios:
+        print(f"{set_id}: {len(cambios)} cartas enlazadas a Cardmarket por orden")
+    return cambios
+
+
+def nueva_por_orden(set_id, cards, cat, usados, fecha, nombre_en):
+    """Producto de Cardmarket para una expansión que TCGdex no tiene (las japonesas de Limitless): la expansión de
+    Cardmarket con exactamente tantos productos como cartas, dada de alta entre dos meses antes de la salida y hoy, de
+    la que no tenemos ninguna carta; y solo si los nombres cuadran en el mismo orden (nombre_en(carta) -> nombre en
+    inglés o en español del Pokémon, que casi siempre es el mismo). Cambia las cartas y devuelve {id: precios}."""
+    if not cat or not cards or not all(c["num"].isdigit() for c in cards):
+        return {}
+    desde = (dt_fecha(fecha) - datetime.timedelta(days=60)).isoformat() if fecha else "0000"
+    orden = sorted(cards, key=_numero)
+    candidatas = []
+    for exp, productos in cat.expansion.items():
+        # Las secretas suelen llegar después (en Cardmarket y en Limitless): las primeras, en orden, son las de la lista.
+        if not len(cards) <= len(productos) <= len(cards) * 2 or any(i in usados for i in productos):
+            continue
+        if min(cat.producto[i].get("dateAdded", "")[:10] for i in productos) < desde:
+            continue
+        productos = sorted(productos)[: len(cards)]
+        con = [(c, i) for c, i in zip(orden, productos) if nombre_en(c)]
+        iguales = sum(1 for c, i in con if _nombre(nombre_en(c)) == _nombre(cat.producto[i]["name"]))
+        if con and iguales >= len(con) * 0.6:
+            candidatas.append(productos)
+    if len(candidatas) != 1:
+        return {}
+    cambios = {}
+    for c, nuevo in zip(orden, candidatas[0]):
+        precios = cat.precios(nuevo)
+        c["cm"] = nuevo
+        c["price"], c["p1"], c["p7"], c["p30"] = precios
+        cambios[c["id"]] = precios
+    print(f"{set_id}: {len(cambios)} cartas enlazadas a Cardmarket por orden (expansión nueva)")
+    return cambios
+
+
+def dt_fecha(texto):
+    return datetime.date.fromisoformat(texto[:10])
+
+
+def enlazar_huecos(set_id, cards, nuevas, cat, ingles):
+    """Las cartas que el robot ha añadido a una expansión de TCGdex (promos que TCGdex no tenía): el producto libre de
+    la expansión principal de Cardmarket con su mismo nombre en inglés, si hay exactamente uno. Sin mirar la fecha de
+    alta (las promos se van dando de alta durante años). Devuelve {id de carta: precios}."""
+    if not cat or not nuevas:
+        return {}
+    expansiones = defaultdict(int)
+    for c in cards:
+        if c.get("cm") in cat.producto:
+            expansiones[cat.producto[c["cm"]]["idExpansion"]] += 1
+    if not expansiones:
+        return {}
+    expansion = max(expansiones.items(), key=lambda e: e[1])[0]
+    usados = {c["cm"] for c in cards if c.get("cm")}
+    libres = defaultdict(list)
+    for i in cat.expansion.get(expansion, ()):
+        if i not in usados:
+            libres[_nombre(cat.producto[i]["name"])].append(i)
+    cambios = {}
+    for c in cards:
+        if c["id"] not in nuevas or c.get("cm") or not ingles.get(c["id"]):
+            continue
+        hits = libres.get(_nombre(ingles[c["id"]]), [])
+        if len(hits) == 1:
+            precios = cat.precios(hits[0])
+            c["cm"] = hits[0]
+            c["price"], c["p1"], c["p7"], c["p30"] = precios
+            cambios[c["id"]] = precios
+    if cambios:
+        print(f"{set_id}: {len(cambios)} cartas añadidas desde Limitless, enlazadas a Cardmarket")
+    return cambios
+
+
+def nueva_por_nombre(set_id, cards, cat, usados, desde):
+    """Producto de Cardmarket por el nombre para una colección que TCGdex no tiene (McDonald's): la expansión de
+    Cardmarket con tantos productos como cartas, dada de alta desde `desde` y de la que no tenemos ninguna, en la que
+    cada carta tiene exactamente un producto con su nombre (los Pokémon se llaman igual en español y en inglés casi
+    siempre). Solo si casi todas cuadran. Devuelve {id: precios}."""
+    if not cat or not cards:
+        return {}
+    for exp, productos in cat.expansion.items():
+        if len(productos) != len(cards) or any(i in usados for i in productos):
+            continue
+        if min(cat.producto[i].get("dateAdded", "")[:10] for i in productos) < desde:
+            continue
+        por_nombre = defaultdict(list)
+        for i in productos:
+            por_nombre[_nombre(cat.producto[i]["name"])].append(i)
+        pares = [(c, por_nombre[_nombre(c["name"])][0]) for c in cards if len(por_nombre.get(_nombre(c["name"]), [])) == 1]
+        if len(pares) < len(cards) * 0.8:
+            continue
+        cambios = {}
+        for c, i in pares:
+            precios = cat.precios(i)
+            c["cm"] = i
+            c["price"], c["p1"], c["p7"], c["p30"] = precios
+            cambios[c["id"]] = precios
+        print(f"{set_id}: {len(cambios)} cartas enlazadas a Cardmarket por el nombre (expansión {exp})")
+        return cambios
+    return {}

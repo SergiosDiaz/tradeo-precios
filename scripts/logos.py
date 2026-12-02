@@ -264,6 +264,23 @@ def codigos_ja(tid):
     return list(dict.fromkeys(out))
 
 
+_pokellector = {}
+
+
+def pokellector_ja(nombre):
+    """Logo de jp.pokellector.com por el nombre en inglés de la expansión («Storm Emeralda» -> Storm-Emeralda.logo.437.png):
+    el respaldo de Scrydex para las japonesas nuevas (TCGdex aún no las tiene y Scrydex tarda en poner el logo)."""
+    if not _pokellector:
+        page = fetch("https://jp.pokellector.com/sets")
+        for url, slug in re.findall(r'(https://den-media\.pokellector\.com/logos/([A-Za-z0-9-]+)\.logo\.\d+\.png)',
+                                    page.decode("utf-8", "ignore") if page else ""):
+            _pokellector.setdefault(norm(slug), url)
+        _pokellector.setdefault("", None)
+    url = _pokellector.get(norm(nombre or ""))
+    data = fetch(url) if url else None
+    return (url, data) if ext_of(data) else None
+
+
 def logo_ja(tid, tabla, detalle):
     for code in codigos_ja(tid):
         hit = scrydex(code)
@@ -382,8 +399,11 @@ def main():
         try:
             if sid.startswith("ja-"):
                 tid = sid[3:]
-                detalle = get_json(f"{API}/ja/sets/{urllib.parse.quote(tid)}")
-                return sid, logo_ja(tid, tabla, detalle)
+                try:
+                    detalle = get_json(f"{API}/ja/sets/{urllib.parse.quote(tid)}")
+                except Exception:
+                    detalle = None   # las que TCGdex aún no tiene (salen de Limitless)
+                return sid, logo_ja(tid, tabla, detalle) or pokellector_ja(nombre)
             ficha_path = os.path.join(DATA, "sets", f"{sid}.json")
             ficha = json.load(open(ficha_path)) if os.path.exists(ficha_path) else None
             try:

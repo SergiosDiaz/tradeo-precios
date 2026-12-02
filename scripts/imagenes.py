@@ -1,17 +1,17 @@
 """Imagen para las cartas que TCGdex no tiene (promos, subcolecciones, kits de entrenador, McDonald's…).
 
 Se prueba, por orden, hasta encontrar una que exista:
-  1. la oficial en español de pokemon.com
-  2. Limitless en español (promos y energías recientes)
+  1. Limitless en español (todas las expansiones con código en Limitless; 460 px)
+  2. la oficial en español de pokemon.com (245 px: baja resolución, se vuelve a buscar cada día una mejor)
   3. la de TCGdex en inglés
   4. Limitless en inglés
   5. pokemontcg.io (en inglés), leyendo sus datos abiertos de GitHub (PokemonTCG/pokemon-tcg-data): más rápido y
      fiable que su API, que es lenta y a veces falla.
   Las japonesas, en Limitless en japonés (tiene casi todas las de 2010 en adelante, y las promos) y, si no, en
   jp.pokellector.com (las primeras expansiones, Neo, VS y las secretas de SM/S que Limitless no tiene).
-  6. último recurso: la imagen de otra versión de la misma carta (mismo nombre, otra expansión; si no hay
-     ninguna, se busca por nombre en esos mismos datos). La carta se marca con "approx" para que la app y la web
-     avisen de que es provisional.
+  6. ya no se pone la imagen de otra carta a ninguna carta nueva: espera a tener la suya (y no se publica hasta
+     entonces). Las que ya tenían una provisional (otra versión de la misma carta, "approx") la conservan hasta que
+     aparezca la buena.
 
 Lo encontrado se guarda en imagenes.json para no repetir la búsqueda cada día. Las provisionales y las que no
 tienen imagen se vuelven a mirar a diario por si ya ha salido la buena. Nada de esto hace fallar al robot.
@@ -88,6 +88,11 @@ def existe(url):
         return False
 
 
+def baja(url):
+    """Imagen de baja resolución (las oficiales de pokemon.com son de 245×342)."""
+    return "assets.pokemon.com" in (url or "")
+
+
 def num_limitless(set_id, num):
     n = re.sub(r"^SWSH", "", num) if set_id == "swshp" else num
     return n.zfill(3) if n.isdigit() else n
@@ -102,12 +107,14 @@ def candidatos(c, set_lang, serie, oficial):
         n = c["num"].lstrip("0") or "0"
         out.append((f"{LIMITLESS_JP}/{code}/{code}_{n}_R_JP_SM.png", f"{LIMITLESS_JP}/{code}/{code}_{n}_R_JP_LG.png"))
         return out   # si no, otra versión de la misma carta japonesa
-    if set_lang == "es" and oficial:
-        out.append((oficial, oficial))
+    # En español: primero Limitless (460 px), después la oficial de pokemon.com (245 px, baja resolución: se usa
+    # mientras no haya otra y se vuelve a buscar cada día una mejor).
     code = LIMITLESS_SETS.get(c["set"])
     if code:
         n = num_limitless(c["set"], c["num"])
         out.append((f"{LIMITLESS}/{code}/{code}_{n}_R_ES_SM.png", f"{LIMITLESS}/{code}/{code}_{n}_R_ES_LG.png"))
+    if set_lang == "es" and oficial:
+        out.append((oficial, oficial))
     if serie:
         base = f"https://assets.tcgdex.net/en/{serie}/{c['set']}/{c['num']}"
         out.append((base + "/low.webp", base + "/high.webp"))
@@ -292,8 +299,8 @@ def resolver(fichas, tiene_tcgdex, oficial, data_dir, hoy):
             if c["id"] in tiene_tcgdex:
                 continue
             g = guardado.get(c["id"])
-            if g and g.get("img") and not g.get("approx"):
-                continue   # ya resuelta con su imagen exacta
+            if g and g.get("img") and not g.get("approx") and not baja(g["img"]):
+                continue   # ya resuelta con su imagen exacta (las de baja resolución se vuelven a mirar cada día)
             pendientes.append((ficha, c))
 
     ptcg = PokemonTCG()
@@ -325,6 +332,14 @@ def resolver(fichas, tiene_tcgdex, oficial, data_dir, hoy):
         r = exactas.get(c["id"])
         if r:
             guardado[c["id"]] = {**r, "nombre": c["name"].lower(), "fecha": hoy}
+            continue
+        # Nada de imágenes de otra carta para las que no la tenían ya: la carta espera a tener la suya (las que ya
+        # llevaban una provisional la conservan mientras tanto).
+        previa = guardado.get(c["id"]) or {}
+        if previa.get("img") and not previa.get("approx"):
+            continue   # la de baja resolución que ya tenía (hoy no se ha encontrado otra mejor)
+        if not previa.get("approx"):
+            guardado.pop(c["id"], None)
             continue
         # Provisional buena: la misma carta (mismo dibujo) en la expansión inglesa gemela.
         hit = ptcg.gemela(c, ficha)

@@ -46,6 +46,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 import cardmarket
+import fuentes
 import imagenes
 
 API = "https://api.tcgdex.net/v2"
@@ -87,6 +88,16 @@ NOMBRES_JA = {}
 CARDMARKET = None
 # Expansión -> cartas cuyo producto de Cardmarket ha cambiado desde ayer: su historial era el de otra carta.
 PRODUCTO_NUEVO = {}
+# Expansión de TCGdex -> su código en Limitless (el oficial: «DLR»), para las imágenes y las cartas que le faltan.
+CODIGOS = {}
+# Una expansión se considera reciente (se le buscan cartas que falten y se mira qué idiomas tienen imagen) durante:
+DIAS_RECIENTE = 365
+DIAS_IDIOMAS = 90
+# Expansiones que no se publican porque solo tienen energías (las de hoy y las de la última publicación).
+EXCLUIDAS = set()
+# Todo lo que pasa en la ejecución, para el informe del día (data/informe.json, que manda por correo informe.py).
+INFORME = {"huecos": {}, "nombres_es": {}, "por_orden": {}, "pendientes": {}, "retenidas": {}, "esperan": [],
+           "nuevas_fuera": [], "expansiones_nuevas": [], "fallos": {}}
 
 # Nombre occidental de las expansiones japonesas. Las modernas salen de Limitless (lista de expansiones japonesas
 # con su nombre en inglés y el mismo código que TCGdex); las antiguas y las de promos, de esta tabla.
@@ -213,12 +224,15 @@ def carta(d, set_id, serie, lang):
     japonesa = es_japonesa(set_id)
     types = d.get("types") or []
     cat = d.get("category") or ""
-    if types:
+    nombre = d.get("name") or ""
+    # Primero las energías (las especiales también traen tipo: «Energía Agua Burbujeante» es de agua). Sin categoría
+    # (cartas de las que solo hay el resumen), por el nombre: «Energía …», «… Energy», «基本水エネルギー».
+    if re.search("energ", cat, re.I) or (not cat and re.search(r"^Energía\b|\bEnergy$|エネルギー$", nombre)):
+        tipo = "Energía"
+    elif types:
         tipo = TIPOS.get(types[0], types[0])
     elif re.search("entren|trainer", cat, re.I):
         tipo = "Entrenador"
-    elif re.search("energ", cat, re.I):
-        tipo = "Energía"
     else:
         tipo = "Incolora"
     # Japonesas: solo la imagen de TCGdex (si no la tiene, la busca imagenes.py).
@@ -305,6 +319,74 @@ def expansion(set_id, serie):
         elif nombre_en and nombre_en != c["name"]:
             fila += [None, nombre_en]   # el 7 es el nombre en español de las japonesas
         index.append(fila)
+    # Código en Limitless (el oficial de la expansión): cartas que TCGdex no tiene, nombres en español de las que
+    # solo tiene en inglés, e imágenes (ver imagenes.py).
+    code = None if japonesa else (info.get("abbreviation") or {}).get("official")
+    salida = (info.get("releaseDate") or "")[:10]
+    hoy = dt.date.today()
+    reciente = bool(salida) and (hoy - dt.date.fromisoformat(salida)).days <= DIAS_RECIENTE
+    huecos = []
+    if code and set_id not in imagenes.LIMITLESS_SETS and reciente:
+        # Solo si Limitless tiene más o menos las mismas cartas: hay códigos compartidos (30th y 30th-c son «30C» en
+        # TCGdex, y en Limitless «30C» es la grande), y con el de otra expansión saldrían cartas e imágenes de otra.
+        try:
+            n_lim = len(fuentes.cartas(code, "es"))
+        except Exception:
+            n_lim = 0
+        if not (len(cards) * 0.9 <= n_lim <= len(cards) * 1.15 + 3) or code in CODIGOS.values():
+            if n_lim:
+                print(f"{set_id}: Limitless «{code}» tiene {n_lim} cartas y aquí hay {len(cards)}: no se usa")
+            code = None
+    elif code:
+        code = imagenes.LIMITLESS_SETS.get(set_id, code)
+    if code and (reciente or set_id in imagenes.LIMITLESS_SETS):
+        CODIGOS[set_id] = code
+        try:
+            huecos = fuentes.huecos(set_id, code, cards, lambda r: RAREZAS.get(r, r),
+                                    lambda t: TIPOS.get(t) or {"Trainer": "Entrenador", "Energy": "Energía"}.get(t, "Incolora"))
+            if lang == "es":
+                es_lim = fuentes.nombres_es(code)
+                cambiados = []
+                for c, (_, _, idioma) in zip(cards, fichas):
+                    n = es_lim.get(c["num"].lstrip("0") or "0")
+                    if idioma == "en" and n and n != c["name"]:
+                        nombres_en.setdefault(c["id"], c["name"])
+                        cambiados.append(f'{c["num"]} {c["name"]} → {n}')
+                        c["name"] = n
+                if cambiados:
+                    INFORME["nombres_es"][set_id] = cambiados
+        except Exception as e:   # Limitless caído: hoy sin huecos
+            print(f"::warning title={set_id}::Limitless: {e}")
+    if len(huecos) > max(10, len(cards) * 0.1):
+        print(f"::warning title={set_id}::Limitless tiene {len(huecos)} cartas que aquí no: demasiadas, no se añaden")
+        INFORME["huecos"][set_id] = [f"NO añadidas: {len(huecos)} cartas de Limitless (demasiadas, revisar)"]
+        huecos = []
+    for c, en in huecos:
+        cards.append(c)
+        nombres_en[c["id"]] = en
+        index.append([c["id"], set_id, c["num"], c["name"], c["rarity"], None, 0]
+                     + ([None, en] if en != c["name"] else []))
+    if huecos:
+        INFORME["huecos"][set_id] = [f'{c["num"]} {c["name"]}' for c, _ in huecos]
+    # Nombre en español de las que solo estaban en inglés (Limitless): en el índice también.
+    for fila in index:
+        c = next((x for x in cards if x["id"] == fila[0]), None)
+        if c and fila[3] != c["name"]:
+            fila[3] = c["name"]
+            if len(fila) == 7:
+                fila += [None, nombres_en.get(c["id"])]
+    # Idiomas que aún no tienen imágenes (en la app salen como «Próximamente»): solo en las expansiones recientes.
+    pendientes = []
+    if not japonesa and salida and (hoy - dt.date.fromisoformat(salida)).days <= DIAS_IDIOMAS and briefs:
+        listas = {lang: briefs, **otros}
+        primera = sorted(cards, key=orden)[0]["num"]
+        lim = fuentes.idiomas_con_imagen(code, primera) if code else []
+        for l in fuentes.IDIOMAS:
+            con = sum(1 for b in listas.get(l, []) if b.get("image"))
+            if con < len(briefs) * 0.95 and l not in lim:
+                pendientes.append(l)
+        if pendientes:
+            INFORME["pendientes"][set_id] = pendientes
     filas = {fila[0]: fila for fila in index}
 
     def precio(cid, p):
@@ -320,8 +402,17 @@ def expansion(set_id, serie):
     if not japonesa:
         ingles = {c["id"]: nombres_en.get(c["id"]) or (c["name"] if idioma == "en" else None)
                   for c, (_, _, idioma) in zip(cards, fichas)}
+        ingles.update({c["id"]: en for c, en in huecos})
         for cid, p in cardmarket.enlazar(set_id, cards, CARDMARKET, ingles).items():
             precio(cid, p)
+        for cid, p in cardmarket.enlazar_huecos(set_id, cards, {c["id"] for c, _ in huecos}, CARDMARKET, ingles).items():
+            precio(cid, p)
+        # Lo que sigue sin producto o con el de otra carta, por el orden de Cardmarket (si cuadra entero).
+        orden_ok = cardmarket.por_orden(set_id, cards, CARDMARKET)
+        for cid, p in orden_ok.items():
+            precio(cid, p)
+        if orden_ok:
+            INFORME["por_orden"][set_id] = sorted(cid.rsplit("-", 1)[-1] for cid in orden_ok)
     try:
         ayer = {c["id"]: c for c in json.load(open(os.path.join(DATA, "sets", f"{set_id}.json")))["cards"]}
     except (OSError, ValueError, KeyError):
@@ -359,6 +450,8 @@ def expansion(set_id, serie):
         "official": (info.get("cardCount") or {}).get("official", 0), "lang": lang, "cards": cards,
         "at": time.time(), "v": SET_VERSION,
     }
+    if pendientes:
+        ficha_set["pendientes"] = pendientes   # idiomas que la app enseña como «Próximamente»
     if japonesa:
         ficha_set["nameJa"] = info.get("name", set_id)
     return ficha_set, latest, index, lang, nombres
@@ -452,6 +545,10 @@ def main():
     vistas = set()
     expansiones = [e for e in expansiones if not (e[0] in vistas or vistas.add(e[0]))]
     sets_ayer, filas_ayer = indice_anterior()
+    try:
+        EXCLUIDAS.update(json.load(open(os.path.join(DATA, "index", "sets.json"))).get("excluidas", []))
+    except (OSError, ValueError):
+        pass
     nombres_path = os.path.join(DATA, "index", "nombres_ja.json")
     try:
         anteriores = json.load(open(nombres_path)).get("sets", {})
@@ -517,27 +614,153 @@ def main():
         print(f"\n{len(fallos)} de {len(expansiones)} expansiones con errores: no se publica nada hoy.")
         sys.exit(1)
 
+    ids_ayer = {fila[0] for filas_set in filas_ayer.values() for fila in filas_set}
+
+    # Sin energías: ni sus cartas ni las expansiones que solo tienen energías (sve, mee). La app y la web esconden
+    # esas expansiones (van en «excluidas» de index/sets.json).
+    for set_id in list(resultados):
+        ficha_set, latest, index, lang, _ = resultados[set_id]
+        fuera = {c["id"] for c in ficha_set["cards"] if c.get("type") == "Energía"}
+        if not fuera:
+            continue
+        INFORME["energias"] = INFORME.get("energias", 0) + len(fuera)
+        ficha_set["cards"] = [c for c in ficha_set["cards"] if c["id"] not in fuera]
+        index[:] = [f for f in index if f[0] not in fuera]
+        for cid in fuera:
+            latest.pop(cid, None)
+        if not ficha_set["cards"]:
+            del resultados[set_id]
+            EXCLUIDAS.add(set_id)
+
+    # Japonesas que TCGdex aún no tiene, desde Limitless (Aura Seeker). Con los productos de Cardmarket por orden.
+    try:
+        conocidas = {s[len(JAPON):] for s, _ in expansiones if es_japonesa(s)}
+        alias_ja = {f[3]: f[7] for filas_set in filas_ayer.values() for f in filas_set
+                    if f[1].startswith(JAPON) and len(f) > 7 and f[7]}
+        series_ja = {s[len(JAPON):]: serie for s, serie in expansiones if es_japonesa(s)}
+
+        def serie_de(code):
+            """La serie de sus hermanas: «M7» -> la de M6, M5…; «MG» (sin hermanas MGn) -> la de «M»."""
+            letras = re.match(r"[A-Za-z]+", code)
+            letras = letras.group(0) if letras else code
+            for k in range(len(letras), 0, -1):
+                hermanas = [serie for c, serie in series_ja.items() if re.fullmatch(re.escape(letras[:k]) + r"\d+[a-z]?", c)]
+                if hermanas:
+                    return Counter(hermanas).most_common(1)[0][0]
+            return letras
+
+        nuevas, esperan = fuentes.japonesas_nuevas(
+            conocidas, ids_ayer, hoy, lambda r: RAREZAS.get(r, r) if r else "—",
+            lambda t: TIPOS.get(t) or {"Trainer": "Entrenador", "Energy": "Energía"}.get(t, "Incolora"),
+            alias_ja.get, serie_de)
+        INFORME["esperan"] += esperan
+        usados = set()
+        for nombre_archivo in os.listdir(os.path.join(DATA, "sets")) if os.path.isdir(os.path.join(DATA, "sets")) else []:
+            try:
+                usados |= {c.get("cm") for c in json.load(open(os.path.join(DATA, "sets", nombre_archivo)))["cards"]}
+            except (OSError, ValueError, KeyError):
+                pass
+        usados |= {c.get("cm") for r in resultados.values() for c in r[0]["cards"]}
+        for f in nuevas:
+            if SOLO and f["id"] not in SOLO:
+                continue
+            sid = f["id"]
+            cardmarket.nueva_por_orden(sid, f["cards"], CARDMARKET, usados, f.get("fecha"), lambda c: c.get("alias"))
+            latest = {c["id"]: [c["price"], c["p1"], c["p7"], c["p30"]] for c in f["cards"] if c.get("price") is not None}
+            fila = lambda c: [c["id"], sid, c["num"], c["name"], c["rarity"], c["price"], c["img"]] + (
+                [c["alias"]] if c.get("alias") else [])
+            ficha = {k: v for k, v in f.items() if k not in ("fecha", "faltan")}
+            ficha.update({"at": time.time(), "v": SET_VERSION})
+            resultados[sid] = (ficha, latest, [fila(c) for c in f["cards"]], "ja", {})
+            if not any(s == sid for s, _ in expansiones):
+                expansiones.append((sid, ficha["serie"]))
+            NOMBRES_JA.setdefault(sid[len(JAPON):], f["name"])
+            if f["cards"] and f["cards"][0].get("cm") in CARDMARKET.producto if CARDMARKET else False:
+                total_cm = len(CARDMARKET.expansion.get(CARDMARKET.producto[f["cards"][0]["cm"]]["idExpansion"], ()))
+                if total_cm > f["official"]:
+                    INFORME["esperan"].append({"id": sid, "name": f["name"], "fecha": f.get("fecha"),
+                                               "cartas": total_cm - f["official"], "con_imagen": 0,
+                                               "motivo": f"Cardmarket ya tiene {total_cm} cartas y Limitless {f['official']}: "
+                                                         f"las {total_cm - f['official']} que faltan (secretas) esperan lista e imagen",
+                                               "fuente": "Cardmarket"})
+            if f["faltan"]:
+                INFORME["esperan"].append({"id": sid, "name": f["name"], "fecha": f.get("fecha"), "cartas": len(f["faltan"]),
+                                           "con_imagen": 0, "motivo": "cartas esperando imagen: " + ", ".join(f["faltan"]),
+                                           "fuente": "Limitless"})
+            print(f"{sid} ({f['name']}): {len(f['cards'])} cartas desde Limitless, "
+                  f"{len(latest)} con precio de Cardmarket")
+    except Exception as e:
+        print(f"::warning title=Limitless::japonesas nuevas: {e}")
+
+    # McDonald's que TCGdex aún no tiene: lista de WikiDex e imagen oficial de pokellector.com (la colección entra
+    # cuando tiene la imagen de todas sus cartas). Precio de Cardmarket por el nombre.
+    try:
+        actual = next((serie for s, serie in reversed(expansiones) if not es_japonesa(s) and re.fullmatch(r"[a-z]+0?\d+", s)), "me")
+        nombres_nuestros = [v[0] for v in sets_ayer.values()] + [r[0]["name"] for r in resultados.values()]
+        mcd, esperan_mcd = fuentes.mcdonalds(hoy, nombres_nuestros, actual)
+        INFORME["esperan"] += esperan_mcd
+        usados_mcd = {c.get("cm") for r in resultados.values() for c in r[0]["cards"]}
+        for f in mcd:
+            sid = f["id"]
+            if SOLO and sid not in SOLO:
+                continue
+            cardmarket.nueva_por_nombre(sid, f["cards"], CARDMARKET, usados_mcd, f"{sid[:4]}-01-01")
+            latest = {c["id"]: [c["price"], c["p1"], c["p7"], c["p30"]] for c in f["cards"] if c.get("price") is not None}
+            ficha = {k: v for k, v in f.items() if k not in ("fecha",)}
+            ficha.update({"at": time.time(), "v": SET_VERSION})
+            resultados[sid] = (ficha, latest, [[c["id"], sid, c["num"], c["name"], c["rarity"], c["price"], c["img"]]
+                                               for c in f["cards"]], "es", {})
+            if not any(s == sid for s, _ in expansiones):
+                expansiones.append((sid, "mc"))
+            INFORME["pendientes"][sid] = f["pendientes"]
+            print(f"{sid} ({f['name']}): {len(f['cards'])} cartas desde WikiDex y Pokellector, {len(latest)} con precio")
+    except Exception as e:
+        print(f"::warning title=McDonald's::{e}")
+
     # Imagen para las cartas que TCGdex no tiene. Si algo falla aquí, se publica igual (con las de TCGdex).
-    tiene_tcgdex = {fila[0] for r in resultados.values() for fila in r[2] if fila[6]}
+    imagenes.LIMITLESS_SETS.update(CODIGOS)
+    tiene_tcgdex = {fila[0] for r in resultados.values() for fila in r[2] if fila[6] == 1}
     try:
         resueltas, tiene_tcgdex = imagenes.resolver({sid: r[0] for sid, r in resultados.items()}, tiene_tcgdex,
                                                     imagen_oficial, DATA, hoy)
     except Exception as e:
         print(f"::warning title=imágenes::no se pudieron buscar imágenes extra: {e}")
         resueltas = {}
+    # Las que traen su propia imagen de fuera (japonesas de Limitless, McDonald's de Pokellector) se quedan con ella.
+    propias = {c["id"]: c["img"] for r in resultados.values() if r[0].get("fuente") for c in r[0]["cards"] if c.get("img")}
     for r in resultados.values():
         # Las cartas solo en inglés de una expansión en español: quien vea un 1 buscaría su imagen en español, y no está.
         en_ingles = {c["id"]: c["img"] for c in r[0]["cards"] if r[3] == "es" and "/en/" in (c.get("img") or "")}
         for fila in r[2]:
             # En el índice: 1 si TCGdex tiene imagen, la URL si se ha encontrado en otro sitio ("~" delante si es
             # provisional, de otra versión de la carta), 0 si no hay.
-            fila[6] = 1 if fila[0] in tiene_tcgdex else resueltas.get(fila[0], 0)
+            fila[6] = 1 if fila[0] in tiene_tcgdex else resueltas.get(fila[0], 0) or propias.get(fila[0], 0)
             if fila[6] == 1 and fila[0] in en_ingles:
                 fila[6] = en_ingles[fila[0]]
+
+    # Ninguna carta nueva entra sin su imagen de verdad: las que no tienen ninguna (o solo la de otra carta) esperan.
+    # Si una expansión nueva se queda sin ninguna, no se publica (sale en el informe como esperando imágenes).
+    for set_id in list(resultados):
+        ficha_set, latest, index, lang, _ = resultados[set_id]
+        sin = {f[0] for f in index if f[0] not in ids_ayer
+               and (not f[6] or (isinstance(f[6], str) and f[6].startswith("~")))}
+        if not sin:
+            continue
+        INFORME["retenidas"][set_id] = [f"{c['num']} {c['name']}" for c in ficha_set["cards"] if c["id"] in sin]
+        ficha_set["cards"] = [c for c in ficha_set["cards"] if c["id"] not in sin]
+        index[:] = [f for f in index if f[0] not in sin]
+        for cid in sin:
+            latest.pop(cid, None)
+        if not ficha_set["cards"]:
+            del resultados[set_id]
+            INFORME["esperan"].append({"id": set_id, "name": ficha_set["name"], "cartas": len(sin), "con_imagen": 0,
+                                       "motivo": "esperando imágenes", "fuente": "TCGdex"})
 
     # Lo que ha ido bien se publica; lo que ha fallado se queda con los datos del día anterior.
     index_sets, index_cards = {}, []
     for set_id, _ in expansiones:
+        if set_id in EXCLUIDAS and set_id not in resultados:
+            continue   # solo energías
         if set_id in resultados:
             ficha_set, latest, index, lang, _ = resultados[set_id]
             escribir(os.path.join(DATA, "sets", f"{set_id}.json"), ficha_set)
@@ -557,11 +780,34 @@ def main():
             else:
                 aviso = "aún no tenía datos publicados, hoy no se publica"
             print(f"::warning title={set_id}::{fallos[set_id]}: {aviso}")   # aviso visible en GitHub Actions
+            INFORME["fallos"][set_id] = f"{fallos[set_id]}: {aviso}"
     # Las japonesas, con su nombre de aquí (también las que hoy no se han recogido y vienen de ayer).
     for set_id, fila in index_sets.items():
         if es_japonesa(set_id) and NOMBRES_JA.get(set_id[len(JAPON):]):
             index_sets[set_id] = [NOMBRES_JA[set_id[len(JAPON):]]] + list(fila[1:])
     escribir(os.path.join(DATA, "index", "cards.json"), {"updated": hoy, "sets": index_sets, "cards": index_cards})
+    # Índice pequeño de expansiones para «Añadir expansión» de la app y la web (las que TCGdex aún no tiene salen
+    # de aquí) y los idiomas que aún no tienen imágenes («Próximamente»).
+    try:
+        sets_previo = json.load(open(os.path.join(DATA, "index", "sets.json"))).get("sets", {})
+    except (OSError, ValueError):
+        sets_previo = {}
+    totales = Counter(f[1] for f in index_cards)
+    sets_json = {}
+    for set_id, (nombre, serie, lang) in index_sets.items():
+        e = {"name": nombre, "serie": serie, "lang": lang, "total": totales[set_id]}
+        if set_id in resultados:
+            ficha = resultados[set_id][0]
+            if ficha.get("pendientes"):
+                e["pendientes"] = ficha["pendientes"]
+            if ficha.get("fuente"):
+                e["fuente"] = ficha["fuente"]
+            e["official"] = ficha.get("official") or 0
+        else:
+            e = {**sets_previo.get(set_id, {}), **e}
+        sets_json[set_id] = e
+    escribir(os.path.join(DATA, "index", "sets.json"), {"updated": hoy, "sets": sets_json,
+                                                        "excluidas": sorted(EXCLUIDAS - set(index_sets))})
     # Los nombres en otros idiomas: los de hoy sobre los de ayer (si un idioma ha fallado, se quedan los de ayer).
     idiomas_path = os.path.join(DATA, "index", "nombres.json")
     try:
@@ -579,6 +825,65 @@ def main():
     escribir(pokedex_path, POKEDEX)
     print(f"\n{len(index_sets)} expansiones ({len(fallos)} con los datos del día anterior), "
           f"{len(index_cards)} cartas en {time.time() - inicio:.0f} s")
+    informe(hoy, index_sets, index_cards, sets_ayer, filas_ayer, resultados, inicio)
+
+
+def informe(hoy, index_sets, index_cards, sets_ayer, filas_ayer, resultados, inicio):
+    """data/informe.json: todo lo que ha pasado hoy (lo manda por correo scripts/informe.py)."""
+    antes = {f[0]: f for filas_set in filas_ayer.values() for f in filas_set}
+
+    def fuente(img):
+        if img == 1:
+            return "TCGdex"
+        if not img:
+            return "sin imagen"
+        if isinstance(img, str) and img.startswith("~"):
+            return "provisional"
+        if imagenes.baja(img):
+            return "pokemon.com (baja resolución)"
+        for k, v in (("limitless", "Limitless"), ("tcgdex", "TCGdex"), ("pokemontcg", "pokemontcg.io"),
+                     ("pokellector", "Pokellector")):
+            if k in img:
+                return v
+        return "otra"
+
+    nuevas = [[f[0], f[1], f[2], f[3] + (f" ({f[7]})" if len(f) > 7 and f[7] else ""), fuente(f[6]),
+               f[6] if isinstance(f[6], str) else None]
+              for f in index_cards if f[0] not in antes]
+    mejoradas = [[f[0], f[1], f[2], f[3], fuente(antes[f[0]][6]), fuente(f[6])] for f in index_cards
+                 if f[0] in antes and fuente(antes[f[0]][6]) != fuente(f[6])]
+    baja = {}
+    for f in index_cards:
+        if isinstance(f[6], str) and imagenes.baja(f[6]):
+            baja.setdefault(f[1], []).append(f"{f[2]} {f[3]}")
+    INFORME["expansiones_nuevas"] = [
+        {"id": sid, "name": index_sets[sid][0], "lang": index_sets[sid][2],
+         "cartas": sum(1 for f in index_cards if f[1] == sid),
+         "fuente": "Limitless" if (resultados.get(sid) and any("limitless" in str(c.get("img")) for c in resultados[sid][0]["cards"][:1])) else "TCGdex",
+         "pendientes": INFORME["pendientes"].get(sid, [])}
+        for sid in index_sets if sid not in sets_ayer]
+    # Lo que ha salido y aún no tenemos (solo en la pasada de la mañana, completa).
+    if not REPASO and not SOLO:
+        try:
+            abreviaturas = {v for v in CODIGOS.values()}
+            ahora = {fuentes.plano(n) for n in [v[0] for v in index_sets.values()]}
+            for e in fuentes.nuevas_en_limitless(abreviaturas | set(imagenes.LIMITLESS_SETS.values()), hoy):
+                if fuentes.plano(e["name"]) not in ahora:
+                    INFORME["nuevas_fuera"].append(e)
+            usados = {c.get("cm") for r in resultados.values() for c in r[0]["cards"]}
+            INFORME["nuevas_fuera"] += fuentes.nuevas_en_cardmarket(CARDMARKET, usados, hoy)
+            INFORME["nuevas_fuera"] += fuentes.nuevas_en_wikidex([v[0] for v in index_sets.values()], hoy)
+        except Exception as e:
+            print(f"::warning title=informe::no se pudo mirar lo nuevo de fuera: {e}")
+    escribir(os.path.join(DATA, "informe.json"), {
+        "fecha": hoy, "repaso": REPASO, "solo": sorted(SOLO), "segundos": round(time.time() - inicio),
+        "expansiones": len(index_sets), "cartas": len(index_cards),
+        "con_precio": sum(1 for f in index_cards if f[5] is not None),
+        "cartas_nuevas": nuevas, "imagenes_cambiadas": mejoradas, "baja_resolucion": baja,
+        "excluidas": sorted(EXCLUIDAS), **INFORME})
+    print(f"Informe: {len(nuevas)} cartas nuevas, {len(INFORME['expansiones_nuevas'])} expansiones nuevas, "
+          f"{len(INFORME['esperan'])} esperando, {sum(len(v) for v in INFORME['retenidas'].values())} cartas retenidas, "
+          f"{sum(len(v) for v in baja.values())} en baja resolución, {len(INFORME['nuevas_fuera'])} vistas fuera")
 
 
 if __name__ == "__main__":
