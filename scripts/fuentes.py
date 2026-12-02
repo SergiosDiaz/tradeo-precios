@@ -146,7 +146,7 @@ def japonesas_nuevas(conocidas, publicadas_ayer, hoy, rareza, tipo_es, alias_de,
         if e["code"] in conocidas or not e["fecha"] or e["fecha"] < limite:
             continue
         sid = "ja-" + e["code"]
-        lista = {n: d for n, d in cartas(e["code"], "jp").items() if tipo(d["tipo"]) != "Energy"}   # sin energías
+        lista = cartas(e["code"], "jp")
         if not lista:
             esperan.append({"id": sid, "name": e["name"], "fecha": e["fecha"], "cartas": 0, "con_imagen": 0,
                             "motivo": "Limitless aún no tiene la lista de cartas", "fuente": "Limitless"})
@@ -222,7 +222,7 @@ def scrydex_ja(code, desde):
 
     with ThreadPoolExecutor(4) as ex:
         for n, d in ex.map(una, nums):
-            if d and d["tipo"] != "Energy":
+            if d:
                 out[str(n)] = d
     return out
 
@@ -240,7 +240,7 @@ def huecos(set_id, code, cards, rareza, tipo_es):
     promo = sum(1 for c in cards if c.get("rarity") == "Promo") > len(cards) / 2
     out = []
     for n, d in es.items():
-        if n in tenemos or not n.isdigit() or tipo(d["tipo"]) == "Energy":   # sin energías
+        if n in tenemos or not n.isdigit():
             continue
         num = n.zfill(ancho)
         out.append(({"id": f"{set_id}-{num}", "num": num, "name": d["name"],
@@ -370,7 +370,7 @@ def mcdonalds(hoy, nombres_nuestros, serie_actual):
             continue
         cards = [{"id": f"{sid}-{n}", "num": n, "name": nom, "rarity": "—", "type": t, "set": sid,
                   "img": hay[n][0], "imgHi": hay[n][1], "alts": None, "price": None, "p1": None, "p7": None,
-                  "p30": None, "cm": None, "artist": None} for n, nom, t in lista if t != "Energía"]
+                  "p30": None, "cm": None, "artist": None} for n, nom, t in lista]
         fichas.append({"id": sid, "name": nombre, "serie": "mc", "logo": None, "official": len(lista), "lang": "es",
                        "cards": cards, "fuente": "wikidex+pokellector", "fecha": f"{y}-01-01",
                        # Las imágenes son las inglesas: los demás idiomas, «Próximamente».

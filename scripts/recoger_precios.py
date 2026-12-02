@@ -616,19 +616,11 @@ def main():
 
     ids_ayer = {fila[0] for filas_set in filas_ayer.values() for fila in filas_set}
 
-    # Sin energías: ni sus cartas ni las expansiones que solo tienen energías (sve, mee). La app y la web esconden
-    # esas expansiones (van en «excluidas» de index/sets.json).
+    # Las energías entran con su expansión (son parte de su numeración: Dominio Delta 132-134). Solo se esconden las
+    # expansiones que son únicamente energías (sve, mee): van en «excluidas» de index/sets.json.
     for set_id in list(resultados):
-        ficha_set, latest, index, lang, _ = resultados[set_id]
-        fuera = {c["id"] for c in ficha_set["cards"] if c.get("type") == "Energía"}
-        if not fuera:
-            continue
-        INFORME["energias"] = INFORME.get("energias", 0) + len(fuera)
-        ficha_set["cards"] = [c for c in ficha_set["cards"] if c["id"] not in fuera]
-        index[:] = [f for f in index if f[0] not in fuera]
-        for cid in fuera:
-            latest.pop(cid, None)
-        if not ficha_set["cards"]:
+        cards_set = resultados[set_id][0]["cards"]
+        if cards_set and all(c.get("type") == "Energía" for c in cards_set):
             del resultados[set_id]
             EXCLUIDAS.add(set_id)
 
@@ -676,8 +668,7 @@ def main():
                 expansiones.append((sid, ficha["serie"]))
             NOMBRES_JA.setdefault(sid[len(JAPON):], f["name"])
             if f["cards"] and f["cards"][0].get("cm") in CARDMARKET.producto if CARDMARKET else False:
-                total_cm = sum(1 for i in CARDMARKET.expansion.get(CARDMARKET.producto[f["cards"][0]["cm"]]["idExpansion"], ())
-                               if "Energy" not in CARDMARKET.producto[i]["name"])   # las energías no se publican
+                total_cm = len(CARDMARKET.expansion.get(CARDMARKET.producto[f["cards"][0]["cm"]]["idExpansion"], ()))
                 if total_cm > len(f["cards"]):
                     INFORME["esperan"].append({"id": sid, "name": f["name"], "fecha": f.get("fecha"),
                                                "cartas": total_cm - len(f["cards"]), "con_imagen": 0,

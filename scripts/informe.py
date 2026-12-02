@@ -124,9 +124,7 @@ def main():
         partes.append('<table style="border-collapse:collapse;font-size:13px">' + "".join(filas) + "</table>")
 
     if inf.get("energias") or inf.get("excluidas"):
-        seccion("Energías fuera (no se publican)",
-                [f"{inf.get('energias', 0)} cartas de energía quitadas de sus expansiones"]
-                + ([f"Expansiones solo de energías, escondidas: {esc(', '.join(inf['excluidas']))}"] if inf.get("excluidas") else []))
+        seccion("Expansiones solo de energías (escondidas)", [esc(', '.join(inf.get("excluidas") or []))])
     seccion("Cartas que no tenía TCGdex y se han añadido (Limitless)",
             [f"{esc(nombre(s))}: {esc(', '.join(v))}" for s, v in inf.get("huecos", {}).items()])
     seccion("Nombres puestos en español (TCGdex solo los tenía en inglés)",
