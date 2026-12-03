@@ -376,3 +376,194 @@ def mcdonalds(hoy, nombres_nuestros, serie_actual):
                        # Las imágenes son las inglesas: los demás idiomas, «Próximamente».
                        "pendientes": [l for l in IDIOMAS if l != "en"]})
     return fichas, esperan
+
+
+# ---------- expansiones de aquí que TCGdex aún no tiene ----------
+
+TCGCSV = "https://tcgcsv.com/tcgplayer/3"
+UA_TCGCSV = {"User-Agent": "tradeo-precios/1.0 (+https://github.com/SergiosDiaz/tradeo-precios)"}
+CMS = {"es": "cms2-es-es", "en": "cms2", "fr": "cms2-fr-fr", "de": "cms2-de-de", "it": "cms2-it-it"}
+OFICIAL = "https://assets.pokemon.com/static-assets/content-assets/{cms}/img/cards/web/{code}/{code}_{lang}_{n}.png"
+POKEMON_LOGO = ("https://www.pokemon.com/static-assets/content-assets/cms2/img/trading-card-game/series/"
+                "{serie}_series/{code}/{code}_logo_169_en.png")
+
+
+def _json(url, headers=UA):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as r:
+            return json.load(r)
+    except Exception:
+        return None
+
+
+def grupos_tcgplayer():
+    """Expansiones del catálogo de TCGplayer (TCGCSV, público, se actualiza una vez al día): [{code, abbr, name,
+    fecha, group}]. «ME07: Flowing Fists» -> code «ME07» (el de pokemon.com y TCGdex: «me07»), abbr «FLO» (el de
+    Limitless y Cardmarket). Las especiales («ME: Ascended Heroes») van con code «ME»."""
+    out = []
+    for g in (_json(f"{TCGCSV}/groups", UA_TCGCSV) or {}).get("results", []):
+        m = re.fullmatch(r"([A-Z]+\d*(?:\.\d)?)\s*:\s*(.+)", g.get("name") or "")
+        if not m or re.search(r"Trainer Gallery|Galarian Gallery|Promos?$|Energies|Code Card", m.group(2)):
+            continue
+        out.append({"code": m.group(1), "abbr": g.get("abbreviation") or "", "name": m.group(2).strip(),
+                    "fecha": (g.get("publishedOn") or "")[:10], "group": g.get("groupId")})
+    return out
+
+
+def id_de(code):
+    """Código oficial -> id de TCGdex: «ME07» -> «me07», «SV10» -> «sv10», «ME2PT5» -> «me02.5»."""
+    m = re.fullmatch(r"([A-Z]+)(\d+)(?:PT(\d))?", code)
+    if not m:
+        return None
+    return f"{m.group(1).lower()}{int(m.group(2)):02d}" + (f".{m.group(3)}" if m.group(3) else "")
+
+
+def codigo_oficial(set_id):
+    """id de TCGdex -> código de pokemon.com: «me07» -> «ME07», «me02.5» -> «ME2PT5»."""
+    m = re.fullmatch(r"([a-z]+)0*(\d+)(?:\.(\d))?", set_id)
+    if not m:
+        return set_id.upper()
+    return f"{m.group(1).upper()}{int(m.group(2)) if m.group(3) else m.group(2).zfill(2)}" + (f"PT{m.group(3)}" if m.group(3) else "")
+
+
+def oficial(code, num, lang):
+    """Imagen oficial de pokemon.com (245×342, baja resolución) de una carta en un idioma, o None (portugués no hay)."""
+    if lang not in CMS or not str(num).isdigit():
+        return None
+    return OFICIAL.format(cms=CMS[lang], code=code, lang=lang.upper(), n=int(num))
+
+
+def _especial(code, nombre, fecha, grupos):
+    """Expansión especial («ME: Ascended Heroes»): la .5 de la principal anterior, si pokemon.com tiene su logo
+    («me2pt5»). Devuelve su id de TCGdex («me02.5») o None."""
+    serie = code.lower()
+    antes = [g for g in grupos if g["code"].lower().startswith(serie) and g["code"] != code and g["fecha"] <= fecha
+             and re.fullmatch(r"[A-Z]+\d+", g["code"])]
+    if not antes:
+        return None
+    n = int(re.sub(r"\D", "", max(antes, key=lambda g: g["fecha"])["code"]))
+    if existe(POKEMON_LOGO.format(serie=serie, code=f"{serie}{n}pt5")):
+        return f"{serie}{n:02d}.5"
+    return None
+
+
+def _wikidex_por_ingles(nombre_en):
+    """Página de WikiDex de una expansión por su nombre en inglés («Delta Reign» -> «Megaevolución (TCG): Dominio
+    Delta»): la primera del buscador que sea de una expansión y tenga lista de cartas. (título, lista) o (None, [])."""
+    q = urllib.parse.urlencode({"action": "query", "list": "search", "srsearch": f'"{nombre_en}"', "srlimit": "8",
+                                "format": "json"})
+    datos = _json(f"https://www.wikidex.net/api.php?{q}") or {}
+    for r in (datos.get("query") or {}).get("search", []):
+        t = r["title"]
+        if "(TCG)" in t and not t.startswith(("Lista", "Usuario")):
+            lista = wikidex_lista(t)
+            if lista:
+                return t, lista
+    return None, []
+
+
+def _tcgplayer_lista(group):
+    """Cartas de una expansión en TCGplayer (TCGCSV): {número sin ceros: {name, rareza, tipo}}."""
+    out = {}
+    for p in (_json(f"{TCGCSV}/{group}/products", UA_TCGCSV) or {}).get("results", []):
+        ext = {e.get("name"): e.get("value") for e in p.get("extendedData") or []}
+        num = (ext.get("Number") or "").split("/")[0].lstrip("0")
+        if num.isdigit():
+            out[num] = {"name": re.sub(r"\s+-\s+\d+/\d+$", "", p.get("name") or ""), "rareza": ext.get("Rarity") or "",
+                        "tipo": ext.get("Card Type") or ext.get("CardType") or ""}
+    return out
+
+
+def _tipo_en(t):
+    """Tipo en inglés desde Limitless («G Basic», «Supporter») o TCGplayer («Grass», «Trainer»)."""
+    t = t or ""
+    if "Energy" in t:   # «W Special Energy» es una energía, no un Pokémon de agua
+        return "Energy"
+    if t.split() and t.split()[0] in LETRA:
+        return LETRA[t.split()[0]]
+    if t in LETRA.values():
+        return t
+    return "Trainer" if t else None
+
+
+def occidentales_nuevas(conocidas, abreviaturas, hoy, rareza, tipo_es, dias=120):
+    """Expansiones de aquí recientes o a punto de salir que TCGdex aún no tiene.
+
+    Lista: Limitless (nombres en los seis idiomas) o, si aún no la tiene, TCGplayer (en inglés) con los nombres en
+    español de WikiDex. Imágenes: Limitless (460 px) o la oficial de pokemon.com (245 px, baja resolución) en el idioma
+    que las tenga todas. Sale cuando hay imagen de todas las cartas en al menos un idioma; los demás, «Próximamente».
+    El id es el que pondrá TCGdex («me07»), así no cambia cuando llegue. Devuelve (fichas, esperan)."""
+    fichas, esperan = [], []
+    desde = (dt.date.fromisoformat(hoy) - dt.timedelta(days=dias)).isoformat()
+    hasta = (dt.date.fromisoformat(hoy) + dt.timedelta(days=dias)).isoformat()
+    grupos = grupos_tcgplayer()
+    for g in grupos:
+        if not (desde <= g["fecha"] <= hasta) or g["abbr"] in abreviaturas:
+            continue
+        sid = id_de(g["code"]) if re.search(r"\d", g["code"]) else _especial(g["code"], g["name"], g["fecha"], grupos)
+        if not sid or sid in conocidas:
+            continue
+        code = codigo_oficial(sid)
+        lim = {l: cartas(g["abbr"], l) for l in IDIOMAS} if g["abbr"] else {}
+        base = (lim.get("en") or lim.get("es") or {})
+        fuente = "Limitless"
+        if not base:
+            base, fuente = _tcgplayer_lista(g["group"]), "TCGplayer"
+        titulo, wd = _wikidex_por_ingles(g["name"])
+        wd = {n: (nom, t) for n, nom, t in wd}
+        if not base and wd:
+            base = {n: {"name": nom, "rareza": "", "tipo": ""} for n, (nom, _) in wd.items()}
+            fuente = "WikiDex"
+        nombre_es = re.sub(r"\s*\(TCG\)$", "", titulo.split(": ")[-1]) if titulo else None
+        if not base:
+            esperan.append({"id": sid, "name": nombre_es or g["name"], "fecha": g["fecha"], "cartas": 0, "con_imagen": 0,
+                            "motivo": "aún no hay lista de cartas (ni Limitless, ni TCGplayer, ni WikiDex)", "fuente": "TCGplayer"})
+            continue
+        nums = sorted((n for n in base if n.isdigit()), key=int)
+
+        def url(n, l):
+            if g["abbr"] and n in (lim.get(l) or {}):
+                return imagen(g["abbr"], n, l)
+            o = oficial(code, n, l)
+            return (o, o) if o else None
+
+        def hay(n, l):
+            u = url(n, l)
+            if u and existe(u[1]):
+                return u
+            o = oficial(code, n, l)   # si Limitless no la tiene, la de pokemon.com
+            return (o, o) if o and o != (u or [None])[0] and existe(o) else None
+
+        primera = nums[0]
+        idiomas_ok = [l for l in IDIOMAS if hay(primera, l)]
+        elegido, imgs = None, {}
+        for l in [x for x in ("es", "en", "fr", "de", "it", "pt") if x in idiomas_ok]:
+            with ThreadPoolExecutor(WORKERS) as ex:
+                res = dict(zip(nums, ex.map(lambda n: hay(n, l), nums)))
+            if all(res.values()):
+                elegido, imgs = l, res
+                break
+            imgs = res if len([v for v in res.values() if v]) > len([v for v in imgs.values() if v]) else imgs
+        if not elegido:
+            esperan.append({"id": sid, "name": nombre_es or g["name"], "fecha": g["fecha"], "cartas": len(nums),
+                            "con_imagen": len([v for v in imgs.values() if v]),
+                            "motivo": "esperando imágenes (Limitless o pokemon.com)", "fuente": fuente})
+            continue
+        es_nombres = {n: d["name"] for n, d in (lim.get("es") or {}).items()} or {n: v[0] for n, v in wd.items()}
+        cards, ingles = [], {}
+        for n in nums:
+            d = base[n]
+            num = n.zfill(3)
+            nombre = es_nombres.get(n) or d["name"]
+            tipo_card = (wd.get(n) or (None, None))[1] or tipo_es(_tipo_en(d.get("tipo")))
+            small, big = imgs[n]
+            ingles[f"{sid}-{num}"] = (lim.get("en") or {}).get(n, {}).get("name") or (base[n]["name"] if fuente != "WikiDex" else None)
+            cards.append({"id": f"{sid}-{num}", "num": num, "name": nombre, "rarity": rareza(d.get("rareza") or "") if d.get("rareza") else "—",
+                          "type": tipo_card, "set": sid, "img": small, "imgHi": big, "alts": None, "price": None,
+                          "p1": None, "p7": None, "p30": None, "cm": None, "artist": None})
+        oficiales = len(nums)
+        fichas.append({"id": sid, "name": nombre_es or g["name"], "serie": re.match(r"[a-z]+", sid).group(0),
+                       "logo": None, "official": oficiales, "lang": "es" if es_nombres else "en", "cards": cards,
+                       "fuente": fuente.lower(), "fecha": g["fecha"], "abbr": g["abbr"], "ingles": ingles,
+                       "pendientes": [l for l in IDIOMAS if l not in idiomas_ok]})
+    return fichas, esperan
