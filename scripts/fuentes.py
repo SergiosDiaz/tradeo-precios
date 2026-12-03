@@ -313,6 +313,10 @@ def nuevas_en_wikidex(nombres_nuestros, hoy, dias=60):
 
 # ---------- McDonald's (y colecciones parecidas que no están ni en TCGdex ni en Limitless) ----------
 
+# Cartas holográficas de cada colección de McDonald's (las demás son normales). Ninguna fuente que use el robot lo
+# dice; para 2026, de las listas de Nintenduo, Monsters Collectors, Collectowny y Cardlines, que coinciden.
+HOLOS_MCDONALDS = {"2026me": {"2", "3", "4", "5", "6", "8", "12"}}
+
 TIPOS_WIKIDEX = {"planta": "Planta", "fuego": "Fuego", "agua": "Agua", "rayo": "Rayo", "psiquico": "Psíquica",
                  "lucha": "Lucha", "oscuro": "Oscura", "metalico": "Metálica", "incoloro": "Incolora",
                  "dragon": "Dragón", "hada": "Hada"}
@@ -368,13 +372,15 @@ def mcdonalds(hoy, nombres_nuestros, serie_actual):
             esperan.append({"id": sid, "name": nombre, "cartas": len(lista), "con_imagen": len(hay),
                             "motivo": "esperando la imagen oficial de todas sus cartas", "fuente": "WikiDex"})
             continue
-        cards = [{"id": f"{sid}-{n}", "num": n, "name": nom, "rarity": "—", "type": t, "set": sid,
+        holos = HOLOS_MCDONALDS.get(sid, set())
+        cards = [{"id": f"{sid}-{n}", "num": n, "name": nom, "rarity": "Holo" if n in holos else "—", "type": t, "set": sid,
                   "img": hay[n][0], "imgHi": hay[n][1], "alts": None, "price": None, "p1": None, "p7": None,
                   "p30": None, "cm": None, "artist": None} for n, nom, t in lista]
         fichas.append({"id": sid, "name": nombre, "serie": "mc", "logo": None, "official": len(lista), "lang": "es",
                        "cards": cards, "fuente": "wikidex+pokellector", "fecha": f"{y}-01-01",
-                       # Las imágenes son las inglesas: los demás idiomas, «Próximamente».
-                       "pendientes": [l for l in IDIOMAS if l != "en"]})
+                       # Las imágenes son las inglesas (las de los demás idiomas no las publica nadie): con ellas
+                       # se puede coleccionar en todos los idiomas, sin «Próximamente».
+                       "pendientes": []})
     return fichas, esperan
 
 

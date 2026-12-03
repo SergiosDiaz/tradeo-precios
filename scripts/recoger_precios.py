@@ -723,7 +723,8 @@ def main():
                                                for c in f["cards"]], "es", {})
             if not any(s == sid for s, _ in expansiones):
                 expansiones.append((sid, "mc"))
-            INFORME["pendientes"][sid] = f["pendientes"]
+            if f["pendientes"]:
+                INFORME["pendientes"][sid] = f["pendientes"]
             print(f"{sid} ({f['name']}): {len(f['cards'])} cartas desde WikiDex y Pokellector, {len(latest)} con precio")
     except Exception as e:
         print(f"::warning title=McDonald's::{e}")
