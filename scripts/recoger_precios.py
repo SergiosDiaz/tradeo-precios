@@ -81,6 +81,16 @@ RAREZAS = {
     "Crown": "Corona", "Rare Holo LV.X": "Rara Holo LV.X", "Rare PRIME": "Rara PRIME", "LEGEND": "LEYENDA",
 }
 
+# Rareza de las japonesas en Limitless (en inglés, a su manera) -> la de aquí. La app la enseña con su símbolo.
+RAREZAS_JA = {
+    "Common": "Común", "Uncommon": "Infrecuente", "Rare": "Rara", "Holo Rare": "Rara Holo", "Double Rare": "Rara Doble",
+    "Triple Rare": "Rara Triple", "Art Rare": "Rara Ilustración", "Special Art Rare": "Rara Ilustración Especial",
+    "Secret Rare": "Súper Rara", "Ultra Rare": "Rara Híper", "Mega Ultra Rare": "Mega Hiper Rara",
+    "Shiny Rare": "Rara Variocolor", "Shiny Ultra Rare": "Súper Rara Variocolor", "Character Holo Rare": "Rara Personaje",
+    "Character Super Rare": "Súper Rara Personaje", "Radiant Rare": "Rara Radiante", "Amazing Rare": "Increíbles",
+    "ACE SPEC Rare": "Rara AS TÁCTICO", "Black White Rare": "Rara Blanca y Negra",
+}
+
 # Número de la Pokédex -> nombre en español (lo más corto visto: "Pikachu" antes que "Pikachu ex").
 POKEDEX = {}
 # Código de TCGdex -> nombre de aquí de las expansiones japonesas (se rellena al empezar).
@@ -329,6 +339,24 @@ def expansion(set_id, serie):
     hoy = dt.date.today()
     reciente = bool(salida) and (hoy - dt.date.fromisoformat(salida)).days <= DIAS_RECIENTE
     huecos = []
+    # Japonesas: la rareza de Limitless, carta a carta (TCGdex las mezcla: su «Rara Secreta» es SR en unas y UR en
+    # otras). Limitless llama «Secret Rare» a la SR (arte completo) y «Ultra Rare» a la UR/MUR (dorada).
+    if japonesa:
+        try:
+            lim_ja = fuentes.cartas(tcg_id, "jp")
+        except Exception:
+            lim_ja = {}
+        cambiadas = 0
+        for c in cards:
+            r = RAREZAS_JA.get((lim_ja.get(c["num"].lstrip("0") or "0") or {}).get("rareza", ""))
+            if r and r != c["rarity"]:
+                c["rarity"] = r
+                cambiadas += 1
+                for fila in index:
+                    if fila[0] == c["id"]:
+                        fila[4] = r
+        if cambiadas:
+            print(f"{set_id}: {cambiadas} rarezas de Limitless")
     if code and set_id not in imagenes.LIMITLESS_SETS and reciente:
         # Solo si Limitless tiene más o menos las mismas cartas: hay códigos compartidos (30th y 30th-c son «30C» en
         # TCGdex, y en Limitless «30C» es la grande), y con el de otra expansión saldrían cartas e imágenes de otra.
